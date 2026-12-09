@@ -1,5 +1,5 @@
-//! Per-panel rendering: query metrics, read todos, build and validate the view,
-//! and keep the last good render for ETags and fallback.
+//! Per-panel rendering: query metrics, read todos and entity states, build and
+//! validate the view, and keep the last good render for ETags and fallback.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -9,10 +9,11 @@ use anyhow::anyhow;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Config, PanelConfig};
+use crate::ha::HomeAssistant;
 use crate::layout;
 use crate::prometheus::MetricSource;
 use crate::todo::TodoProvider;
-use crate::view::{self, View, SCHEMA_VERSION};
+use crate::view::{self, Known, View, SCHEMA_VERSION};
 
 /// A rendered view ready to serve.
 #[derive(Debug, Clone)]
@@ -27,6 +28,7 @@ pub struct AppState {
     pub config: Config,
     metrics: Arc<dyn MetricSource>,
     pub todo: Arc<dyn TodoProvider>,
+    pub ha: Arc<dyn HomeAssistant>,
     /// Last successful reading per metric ID, used when a query fails.
     last_good: Mutex<HashMap<String, f64>>,
     /// Last served render per panel ID.
@@ -45,11 +47,13 @@ impl AppState {
         config: Config,
         metrics: Arc<dyn MetricSource>,
         todo: Arc<dyn TodoProvider>,
+        ha: Arc<dyn HomeAssistant>,
     ) -> Self {
         Self {
             config,
             metrics,
             todo,
+            ha,
             last_good: Mutex::new(HashMap::new()),
             rendered: Mutex::new(HashMap::new()),
         }
@@ -61,7 +65,7 @@ impl AppState {
     /// - If the todo source fails, the error is returned and the route answers 503.
     /// - If the new view fails validation, the last good render is served instead.
     pub async fn render(&self, panel: &PanelConfig) -> anyhow::Result<Rendered> {
-        let mut stats = Vec::with_capacity(self.config.metrics.len());
+        let mut stats: Vec<Known> = Vec::with_capacity(self.config.metrics.len());
         for spec in &self.config.metrics {
             let (value, stale) = match self.metrics.instant(&spec.promql).await {
                 Ok(Some(v)) => {
@@ -79,7 +83,13 @@ impl AppState {
         }
 
         let todos = self.todo.list().await?;
-        let root = layout::build_root(stats, &todos);
+        let toggles: Vec<Known> = self
+            .config
+            .toggles
+            .iter()
+            .map(|t| layout::toggle(t, self.ha.entity_state(&t.entity_id).as_deref()))
+            .collect();
+        let root = layout::build_root(stats, &todos, toggles);
 
         let allowed: Vec<&str> = panel.allowed_commands.iter().map(String::as_str).collect();
         let draft = View {

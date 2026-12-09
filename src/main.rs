@@ -1,10 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Context;
-use panel_hub::{
-    config::Config, http, prometheus::PrometheusClient, state::AppState, todo::TodoTxt,
-};
+use anyhow::{bail, Context};
+use panel_hub::config::Config;
+use panel_hub::ha::{HaClient, HomeAssistant, NoHomeAssistant};
+use panel_hub::http;
+use panel_hub::prometheus::PrometheusClient;
+use panel_hub::state::AppState;
+use panel_hub::todo::TodoTxt;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -19,9 +22,18 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::load(&path)?;
     let listen = config.listen.clone();
 
+    let ha: Arc<dyn HomeAssistant> = match (&config.ha_url, &config.ha_token_env) {
+        (Some(url), Some(var)) => {
+            let token = std::env::var(var).with_context(|| format!("env var {var} is not set"))?;
+            HaClient::connect(url.clone(), token)
+        }
+        (None, _) => Arc::new(NoHomeAssistant),
+        (Some(_), None) => bail!("ha_url is set but ha_token_env is not"),
+    };
+
     let metrics = Arc::new(PrometheusClient::new(config.prometheus_url.clone()));
     let todo = Arc::new(TodoTxt::new(config.todo_path.clone()));
-    let state = Arc::new(AppState::new(config, metrics, todo));
+    let state = Arc::new(AppState::new(config, metrics, todo, ha));
 
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

@@ -72,23 +72,37 @@ async fn post_command(
         return StatusCode::FORBIDDEN.into_response();
     }
 
-    match cmd.command_id.as_str() {
-        TODO_COMMAND => {
-            let Some(item_id) = cmd.args.get("item_id").and_then(|v| v.as_str()) else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let Some(checked) = cmd.args.get("checked").and_then(|v| v.as_bool()) else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            match state.todo.set_done(item_id, checked).await {
+    if cmd.command_id == TODO_COMMAND {
+        let Some(item_id) = cmd.args.get("item_id").and_then(|v| v.as_str()) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let Some(checked) = cmd.args.get("checked").and_then(|v| v.as_bool()) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        return match state.todo.set_done(item_id, checked).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => {
+                tracing::warn!(item = %item_id, error = %e, "todo update failed");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        };
+    }
+
+    match state.config.toggle(&cmd.command_id) {
+        Some(toggle) => {
+            let domain = toggle.entity_id.split('.').next().unwrap_or_default();
+            match state
+                .ha
+                .call_service(domain, "toggle", &toggle.entity_id)
+                .await
+            {
                 Ok(()) => StatusCode::NO_CONTENT.into_response(),
                 Err(e) => {
-                    tracing::warn!(item = %item_id, error = %e, "todo update failed");
-                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    tracing::warn!(entity = %toggle.entity_id, error = %e, "toggle failed");
+                    StatusCode::BAD_GATEWAY.into_response()
                 }
             }
         }
-        // Home Assistant commands come with the HA client.
-        _ => StatusCode::NOT_IMPLEMENTED.into_response(),
+        None => StatusCode::NOT_IMPLEMENTED.into_response(),
     }
 }

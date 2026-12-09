@@ -1,8 +1,13 @@
-# Example hub config. Panels never send queries; everything they can show is defined here.
+# Example hub config. Panels never send queries or entity IDs; everything they
+# can show or change is defined here.
 
 listen = "127.0.0.1:8080"
 prometheus_url = "http://prometheus.internal:9090"
 todo_path = "/data/todo.txt"
+
+# Home Assistant. The token is read from this environment variable, never from this file.
+ha_url = "ws://homeassistant.internal:8123/api/websocket"
+ha_token_env = "HA_TOKEN"
 
 [[metrics]]
 id = "cpu"
@@ -20,6 +25,11 @@ promql = '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes
 warn_at = 85.0
 crit_at = 95.0
 
+[[toggles]]
+command_id = "ha.kitchen_light.toggle"
+label = "Kitchen ceiling"
+entity_id = "light.kitchen_ceiling"
+
 [[panels]]
 id = "hub-main"
-allowed_commands = ["todo.check"]
+allowed_commands = ["todo.check", "ha.kitchen_light.toggle"]

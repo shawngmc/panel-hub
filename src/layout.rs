@@ -1,8 +1,8 @@
-//! Turns metric readings and todos into the view tree for the hub panel.
+//! Turns metric readings, todos and entity states into the view tree for the hub panel.
 
-use crate::config::MetricSpec;
+use crate::config::{MetricSpec, ToggleSpec};
 use crate::todo::TodoItem;
-use crate::view::{CheckItem, Direction, Known, Node, Status};
+use crate::view::{CheckItem, Direction, Known, Node, Status, ToggleState};
 
 /// Command ID the todo checklist sends when an item is checked or unchecked.
 pub const TODO_COMMAND: &str = "todo.check";
@@ -48,23 +48,47 @@ pub fn metric_stat(spec: &MetricSpec, value: Option<f64>, stale: bool) -> Known 
     }
 }
 
-pub fn build_root(stats: Vec<Known>, todos: &[TodoItem]) -> Node {
-    let homelab = Known::Card {
-        id: "homelab".into(),
-        title: "Homelab".into(),
-        children: vec![Node::Known(Known::Stack {
+/// One toggle. `entity_state` is the HA state string, or `None` when unknown.
+pub fn toggle(spec: &ToggleSpec, entity_state: Option<&str>) -> Known {
+    let state = match entity_state {
+        Some("on") => ToggleState::On,
+        Some("off") => ToggleState::Off,
+        _ => ToggleState::Unavailable,
+    };
+    Known::Toggle {
+        id: format!("toggle-{}", spec.command_id),
+        label: spec.label.clone(),
+        entity_id: spec.entity_id.clone(),
+        state,
+        command_id: spec.command_id.clone(),
+    }
+}
+
+fn card(id: &str, title: &str, children: Vec<Node>) -> Node {
+    Node::Known(Known::Card {
+        id: id.into(),
+        title: title.into(),
+        children,
+        footer: None,
+    })
+}
+
+pub fn build_root(stats: Vec<Known>, todos: &[TodoItem], toggles: Vec<Known>) -> Node {
+    let homelab = card(
+        "homelab",
+        "Homelab",
+        vec![Node::Known(Known::Stack {
             id: "homelab-stats".into(),
             direction: Direction::Vertical,
             gap: 8,
             children: stats.into_iter().map(Node::Known).collect(),
         })],
-        footer: None,
-    };
+    );
 
-    let todo = Known::Card {
-        id: "todo".into(),
-        title: "Todo".into(),
-        children: vec![Node::Known(Known::Checklist {
+    let todo = card(
+        "todo",
+        "Todo",
+        vec![Node::Known(Known::Checklist {
             id: "todo-list".into(),
             title: None,
             command_id: TODO_COMMAND.into(),
@@ -77,12 +101,25 @@ pub fn build_root(stats: Vec<Known>, todos: &[TodoItem]) -> Node {
                 })
                 .collect(),
         })],
-        footer: None,
-    };
+    );
+
+    let mut cards = vec![homelab, todo];
+    if !toggles.is_empty() {
+        cards.push(card(
+            "rooms",
+            "Rooms",
+            vec![Node::Known(Known::Stack {
+                id: "rooms-controls".into(),
+                direction: Direction::Vertical,
+                gap: 8,
+                children: toggles.into_iter().map(Node::Known).collect(),
+            })],
+        ));
+    }
 
     Node::Known(Known::Grid {
         id: "root".into(),
         columns: 2,
-        children: vec![Node::Known(homelab), Node::Known(todo)],
+        children: cards,
     })
 }

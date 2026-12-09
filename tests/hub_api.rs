@@ -6,7 +6,8 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use panel_hub::config::{Config, MetricSpec, PanelConfig};
+use panel_hub::config::{Config, MetricSpec, PanelConfig, ToggleSpec};
+use panel_hub::ha::HomeAssistant;
 use panel_hub::http;
 use panel_hub::prometheus::MetricSource;
 use panel_hub::state::AppState;
@@ -14,7 +15,8 @@ use panel_hub::todo::{TodoItem, TodoProvider};
 use panel_hub::view::{validate, View};
 use tower::ServiceExt;
 
-const ALLOWED: &[&str] = &["todo.check"];
+const KITCHEN: &str = "ha.kitchen_light.toggle";
+const PANEL_ALLOWED: &[&str] = &["todo.check", KITCHEN];
 
 struct FakeMetrics {
     /// Keyed by PromQL text.
@@ -52,10 +54,35 @@ impl TodoProvider for FakeTodo {
     }
 }
 
+struct FakeHa {
+    states: Mutex<HashMap<String, String>>,
+    calls: Mutex<Vec<(String, String, String)>>,
+}
+
+#[async_trait]
+impl HomeAssistant for FakeHa {
+    fn entity_state(&self, entity_id: &str) -> Option<String> {
+        self.states.lock().unwrap().get(entity_id).cloned()
+    }
+    async fn call_service(
+        &self,
+        domain: &str,
+        service: &str,
+        entity_id: &str,
+    ) -> anyhow::Result<()> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((domain.into(), service.into(), entity_id.into()));
+        Ok(())
+    }
+}
+
 struct Harness {
     app: Router,
     metrics: Arc<FakeMetrics>,
     todo: Arc<FakeTodo>,
+    ha: Arc<FakeHa>,
 }
 
 fn harness() -> Harness {
@@ -63,6 +90,8 @@ fn harness() -> Harness {
         listen: "unused".into(),
         prometheus_url: "unused".into(),
         todo_path: PathBuf::new(),
+        ha_url: None,
+        ha_token_env: None,
         metrics: vec![
             MetricSpec {
                 id: "cpu".into(),
@@ -81,12 +110,17 @@ fn harness() -> Harness {
                 crit_at: None,
             },
         ],
+        toggles: vec![ToggleSpec {
+            command_id: KITCHEN.into(),
+            label: "Kitchen ceiling".into(),
+            entity_id: "light.kitchen_ceiling".into(),
+        }],
         panels: vec![
             PanelConfig {
                 id: "hub-main".into(),
-                allowed_commands: vec!["todo.check".into()],
+                allowed_commands: PANEL_ALLOWED.iter().map(|s| s.to_string()).collect(),
             },
-            // Allowlist empty: the checklist's command is rejected, so the view is invalid.
+            // Empty allowlist: the checklist and toggle commands are rejected, so the view is invalid.
             PanelConfig {
                 id: "locked".into(),
                 allowed_commands: vec![],
@@ -112,16 +146,25 @@ fn harness() -> Harness {
             },
         ]),
     });
+    let ha = Arc::new(FakeHa {
+        states: Mutex::new(HashMap::from([(
+            "light.kitchen_ceiling".to_string(),
+            "on".to_string(),
+        )])),
+        calls: Mutex::new(Vec::new()),
+    });
 
     let state = Arc::new(AppState::new(
         config,
         metrics.clone() as Arc<dyn MetricSource>,
         todo.clone() as Arc<dyn TodoProvider>,
+        ha.clone() as Arc<dyn HomeAssistant>,
     ));
     Harness {
         app: http::router(state),
         metrics,
         todo,
+        ha,
     }
 }
 
@@ -154,11 +197,20 @@ async fn post_command(app: &Router, panel: Option<&str>, body: &str) -> axum::re
         .unwrap()
 }
 
-async fn body_bytes(resp: axum::response::Response) -> Vec<u8> {
-    axum::body::to_bytes(resp.into_body(), usize::MAX)
+async fn body_text(resp: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn etag_of(resp: &axum::response::Response) -> String {
+    resp.headers()
+        .get(header::ETAG)
+        .expect("etag header")
+        .to_str()
         .unwrap()
-        .to_vec()
+        .to_owned()
 }
 
 #[tokio::test]
@@ -166,69 +218,61 @@ async fn serves_a_valid_view_with_etag() {
     let h = harness();
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let etag = resp
-        .headers()
-        .get(header::ETAG)
-        .expect("etag header")
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let etag = etag_of(&resp);
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
-    let view: View = serde_json::from_slice(&body_bytes(resp).await).unwrap();
-    validate(&view, ALLOWED).expect("served view validates");
+    let view: View = serde_json::from_str(&body_text(resp).await).unwrap();
+    validate(&view, PANEL_ALLOWED).expect("served view validates");
     assert_eq!(view.panel, "hub-main");
+}
+
+#[tokio::test]
+async fn toggle_reflects_ha_state() {
+    let h = harness();
+    let text = body_text(get_view(&h.app, "hub-main", None).await).await;
+    assert!(
+        text.contains("\"state\":\"on\""),
+        "toggle should be on: {text}"
+    );
+    assert!(text.contains(KITCHEN));
 }
 
 #[tokio::test]
 async fn unchanged_view_returns_304() {
     let h = harness();
     let first = get_view(&h.app, "hub-main", None).await;
-    let etag = first
-        .headers()
-        .get(header::ETAG)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let etag = etag_of(&first);
 
     let second = get_view(&h.app, "hub-main", Some(&etag)).await;
     assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
-    assert_eq!(
-        second
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        etag
-    );
+    assert_eq!(etag_of(&second), etag);
 }
 
 #[tokio::test]
 async fn changed_todo_changes_etag() {
     let h = harness();
     let first = get_view(&h.app, "hub-main", None).await;
-    let etag = first
-        .headers()
-        .get(header::ETAG)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_owned();
+    let etag = etag_of(&first);
 
     h.todo.set_done("todo-0", true).await.unwrap();
     let second = get_view(&h.app, "hub-main", Some(&etag)).await;
     assert_eq!(second.status(), StatusCode::OK);
-    assert_ne!(
-        second
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        etag
-    );
+    assert_ne!(etag_of(&second), etag);
+}
+
+#[tokio::test]
+async fn changed_ha_state_changes_etag() {
+    let h = harness();
+    let first = get_view(&h.app, "hub-main", None).await;
+    let etag = etag_of(&first);
+
+    h.ha.states
+        .lock()
+        .unwrap()
+        .insert("light.kitchen_ceiling".into(), "off".into());
+    let second = get_view(&h.app, "hub-main", Some(&etag)).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    assert!(body_text(second).await.contains("\"state\":\"off\""));
 }
 
 #[tokio::test]
@@ -248,11 +292,29 @@ async fn checking_a_todo_updates_the_list() {
 }
 
 #[tokio::test]
+async fn toggle_command_calls_ha_toggle_service() {
+    let h = harness();
+    let body = format!(r#"{{"request_id":"r4","command_id":"{KITCHEN}","args":{{}}}}"#);
+    let resp = post_command(&h.app, Some("hub-main"), &body).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    let calls = h.ha.calls.lock().unwrap();
+    assert_eq!(
+        calls.as_slice(),
+        [(
+            "light".to_string(),
+            "toggle".to_string(),
+            "light.kitchen_ceiling".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
 async fn command_outside_allowlist_is_forbidden() {
     let h = harness();
     let body = r#"{"request_id":"r2","command_id":"ha.door.unlock","args":{}}"#;
-    let resp = post_command(&h.app, Some("hub-main"), body).await;
+    let resp = post_command(&h.app, Some("locked"), body).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(h.ha.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -272,7 +334,7 @@ async fn failed_metric_query_serves_last_good_value_marked_stale() {
     *h.metrics.fail.lock().unwrap() = true;
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let text = String::from_utf8(body_bytes(resp).await).unwrap();
+    let text = body_text(resp).await;
     assert!(
         text.contains("42 (stale)"),
         "expected stale marker in {text}"
@@ -282,7 +344,6 @@ async fn failed_metric_query_serves_last_good_value_marked_stale() {
 #[tokio::test]
 async fn invalid_view_without_previous_render_is_unavailable() {
     let h = harness();
-    // "locked" has an empty allowlist, so its checklist fails validation.
     let resp = get_view(&h.app, "locked", None).await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }

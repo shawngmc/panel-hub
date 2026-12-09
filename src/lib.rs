@@ -3,12 +3,14 @@
 //! - [`view`]: the v1 view model (contract with panels; see docs/view-model-v1.md)
 //! - [`config`]: hub config file
 //! - [`prometheus`]: fixed PromQL queries against Prometheus
+//! - [`ha`]: Home Assistant WebSocket client (state sync and service calls)
 //! - [`todo`]: pluggable todo provider (first implementation: todo.txt)
-//! - [`layout`]: turns metric readings and todos into a view tree
+//! - [`layout`]: turns readings, todos and entity states into a view tree
 //! - [`state`]: per-panel rendering, last-known-good cache, ETags
 //! - [`http`]: axum routes
 
 pub mod config;
+pub mod ha;
 pub mod http;
 pub mod layout;
 pub mod prometheus;
