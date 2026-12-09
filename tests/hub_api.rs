@@ -100,8 +100,16 @@ fn harness() -> Harness {
     });
     let todo = Arc::new(FakeTodo {
         items: Mutex::new(vec![
-            TodoItem { id: "todo-0".into(), label: "Replace UPS battery".into(), checked: false },
-            TodoItem { id: "todo-1".into(), label: "Rotate API tokens".into(), checked: true },
+            TodoItem {
+                id: "todo-0".into(),
+                label: "Replace UPS battery".into(),
+                checked: false,
+            },
+            TodoItem {
+                id: "todo-1".into(),
+                label: "Rotate API tokens".into(),
+                checked: true,
+            },
         ]),
     });
 
@@ -117,7 +125,11 @@ fn harness() -> Harness {
     }
 }
 
-async fn get_view(app: &Router, panel: &str, if_none_match: Option<&str>) -> axum::response::Response {
+async fn get_view(
+    app: &Router,
+    panel: &str,
+    if_none_match: Option<&str>,
+) -> axum::response::Response {
     let mut req = Request::builder().uri(format!("/v1/panels/{panel}/view"));
     if let Some(tag) = if_none_match {
         req = req.header(header::IF_NONE_MATCH, tag);
@@ -154,7 +166,13 @@ async fn serves_a_valid_view_with_etag() {
     let h = harness();
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let etag = resp.headers().get(header::ETAG).expect("etag header").to_str().unwrap().to_owned();
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .expect("etag header")
+        .to_str()
+        .unwrap()
+        .to_owned();
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
     let view: View = serde_json::from_slice(&body_bytes(resp).await).unwrap();
@@ -166,23 +184,51 @@ async fn serves_a_valid_view_with_etag() {
 async fn unchanged_view_returns_304() {
     let h = harness();
     let first = get_view(&h.app, "hub-main", None).await;
-    let etag = first.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+    let etag = first
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
 
     let second = get_view(&h.app, "hub-main", Some(&etag)).await;
     assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
-    assert_eq!(second.headers().get(header::ETAG).unwrap().to_str().unwrap(), etag);
+    assert_eq!(
+        second
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        etag
+    );
 }
 
 #[tokio::test]
 async fn changed_todo_changes_etag() {
     let h = harness();
     let first = get_view(&h.app, "hub-main", None).await;
-    let etag = first.headers().get(header::ETAG).unwrap().to_str().unwrap().to_owned();
+    let etag = first
+        .headers()
+        .get(header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
 
     h.todo.set_done("todo-0", true).await.unwrap();
     let second = get_view(&h.app, "hub-main", Some(&etag)).await;
     assert_eq!(second.status(), StatusCode::OK);
-    assert_ne!(second.headers().get(header::ETAG).unwrap().to_str().unwrap(), etag);
+    assert_ne!(
+        second
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        etag
+    );
 }
 
 #[tokio::test]
@@ -227,7 +273,10 @@ async fn failed_metric_query_serves_last_good_value_marked_stale() {
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let text = String::from_utf8(body_bytes(resp).await).unwrap();
-    assert!(text.contains("42 (stale)"), "expected stale marker in {text}");
+    assert!(
+        text.contains("42 (stale)"),
+        "expected stale marker in {text}"
+    );
 }
 
 #[tokio::test]

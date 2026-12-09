@@ -309,7 +309,10 @@ impl Validator<'_> {
 
     fn check_command(&mut self, command_id: &str, path: &str) {
         if !self.allowed.contains(&command_id) {
-            self.err(path, format!("command `{command_id}` is not allowed for this panel"));
+            self.err(
+                path,
+                format!("command `{command_id}` is not allowed for this panel"),
+            );
         }
     }
 
@@ -330,7 +333,12 @@ impl Validator<'_> {
         };
 
         match known {
-            Known::Card { id, title, children, footer } => {
+            Known::Card {
+                id,
+                title,
+                children,
+                footer,
+            } => {
                 self.check_id(id, path);
                 self.check_str(title, path);
                 if let Some(f) = footer {
@@ -340,7 +348,13 @@ impl Validator<'_> {
                     self.node(child, depth + 1, &format!("{path}.children[{i}]"));
                 }
             }
-            Known::Stat { id, label, value, unit, .. } => {
+            Known::Stat {
+                id,
+                label,
+                value,
+                unit,
+                ..
+            } => {
                 self.check_id(id, path);
                 self.check_str(label, path);
                 self.check_str(value, path);
@@ -348,20 +362,29 @@ impl Validator<'_> {
                     self.check_str(u, path);
                 }
             }
-            Known::Gauge { id, label, value, min, max, thresholds } => {
+            Known::Gauge {
+                id,
+                label,
+                value,
+                min,
+                max,
+                thresholds,
+            } => {
                 self.check_id(id, path);
                 self.check_str(label, path);
                 if !value.is_finite() {
                     self.err(path, "value must be finite");
                 }
-                if !(min < max) {
+                if min.is_nan() || max.is_nan() || min >= max {
                     self.err(path, "min must be less than max");
                 }
                 if thresholds.windows(2).any(|w| w[0].at > w[1].at) {
                     self.err(path, "thresholds must be sorted by `at`");
                 }
             }
-            Known::Sparkline { id, label, points, .. } => {
+            Known::Sparkline {
+                id, label, points, ..
+            } => {
                 self.check_id(id, path);
                 self.check_str(label, path);
                 if points.len() > MAX_SPARKLINE_POINTS {
@@ -371,13 +394,28 @@ impl Validator<'_> {
                     self.err(path, "point timestamps must be strictly increasing");
                 }
             }
-            Known::Toggle { id, label, command_id, .. }
-            | Known::Button { id, label, command_id, .. } => {
+            Known::Toggle {
+                id,
+                label,
+                command_id,
+                ..
+            }
+            | Known::Button {
+                id,
+                label,
+                command_id,
+                ..
+            } => {
                 self.check_id(id, path);
                 self.check_str(label, path);
                 self.check_command(command_id, path);
             }
-            Known::Checklist { id, title, command_id, items } => {
+            Known::Checklist {
+                id,
+                title,
+                command_id,
+                items,
+            } => {
                 self.check_id(id, path);
                 if let Some(t) = title {
                     self.check_str(t, path);
@@ -393,7 +431,11 @@ impl Validator<'_> {
                 self.check_id(id, path);
                 self.check_str(text, path);
             }
-            Known::Grid { id, columns, children } => {
+            Known::Grid {
+                id,
+                columns,
+                children,
+            } => {
                 self.check_id(id, path);
                 if *columns == 0 || *columns > MAX_GRID_COLUMNS {
                     self.err(path, format!("columns must be 1..={MAX_GRID_COLUMNS}"));

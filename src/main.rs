@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use panel_hub::{config::Config, http, prometheus::PrometheusClient, state::AppState, todo::TodoTxt};
+use panel_hub::{
+    config::Config, http, prometheus::PrometheusClient, state::AppState, todo::TodoTxt,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

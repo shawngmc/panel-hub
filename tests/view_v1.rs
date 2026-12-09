@@ -2,7 +2,11 @@ use panel_hub::view::{validate, Known, Node, View};
 use serde_json::json;
 
 const SAMPLE: &str = include_str!("../schema/examples/hub-view.json");
-const ALLOWED: &[&str] = &["ha.kitchen_light.toggle", "ha.scene.movie_night", "todo.check"];
+const ALLOWED: &[&str] = &[
+    "ha.kitchen_light.toggle",
+    "ha.scene.movie_night",
+    "todo.check",
+];
 
 fn sample() -> View {
     serde_json::from_str(SAMPLE).expect("sample parses")
@@ -34,7 +38,9 @@ fn sample_roundtrips_without_loss() {
 fn sample_root_is_a_grid_of_cards() {
     let view = sample();
     match &view.root {
-        Node::Known(Known::Grid { columns, children, .. }) => {
+        Node::Known(Known::Grid {
+            columns, children, ..
+        }) => {
             assert_eq!(*columns, 2);
             assert_eq!(children.len(), 4);
             assert!(children.iter().all(|c| c.kind() == "card"));
@@ -72,7 +78,10 @@ fn duplicate_ids_are_rejected() {
         ]
     }));
     let errs = validate(&view, ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("duplicate id `same`")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("duplicate id `same`")),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -81,7 +90,10 @@ fn disallowed_command_is_rejected() {
         "type": "button", "id": "b", "label": "Unlock", "command_id": "ha.door.unlock", "enabled": true
     }));
     let errs = validate(&view, ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("ha.door.unlock")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("ha.door.unlock")),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -94,7 +106,10 @@ fn nesting_deeper_than_limit_is_rejected() {
         });
     }
     let errs = validate(&view_with_root(node), ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("nesting deeper")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("nesting deeper")),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -110,7 +125,10 @@ fn gauge_with_min_not_below_max_is_rejected() {
         "type": "gauge", "id": "g", "label": "x", "value": 1.0, "min": 5, "max": 5
     }));
     let errs = validate(&view, ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("min must be less than max")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("min must be less than max")),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -120,7 +138,10 @@ fn sparkline_timestamps_must_increase() {
         "points": [{"t": 10, "v": 1.0}, {"t": 10, "v": 2.0}]
     }));
     let errs = validate(&view, ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("strictly increasing")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("strictly increasing")),
+        "{errs:?}"
+    );
 }
 
 #[test]
@@ -128,7 +149,10 @@ fn wrong_schema_version_is_rejected() {
     let mut view = sample();
     view.schema = "v2".into();
     let errs = validate(&view, ALLOWED).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("schema must be")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("schema must be")),
+        "{errs:?}"
+    );
 }
 
 #[test]

@@ -90,9 +90,9 @@ impl AppState {
         };
         if let Err(errs) = view::validate(&draft, &allowed) {
             tracing::error!(panel = %panel.id, errors = ?errs, "view failed validation");
-            return self.last_served(&panel.id).ok_or_else(|| {
-                anyhow!("view invalid and no previous view: {}", errs.join("; "))
-            });
+            return self
+                .last_served(&panel.id)
+                .ok_or_else(|| anyhow!("view invalid and no previous view: {}", errs.join("; ")));
         }
 
         let etag = format!("{:x}", Sha256::digest(serde_json::to_vec(&draft.root)?));
@@ -102,7 +102,10 @@ impl AppState {
             Some(prev) if prev.etag == etag => prev.generated_at,
             _ => now_unix(),
         };
-        let view = View { generated_at, ..draft };
+        let view = View {
+            generated_at,
+            ..draft
+        };
         let out = Rendered {
             etag,
             generated_at,

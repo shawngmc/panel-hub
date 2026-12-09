@@ -62,7 +62,9 @@ impl MetricSource for PrometheusClient {
                 resp.error.unwrap_or_else(|| resp.status.clone())
             ));
         }
-        let data = resp.data.ok_or_else(|| anyhow!("prometheus response has no data"))?;
+        let data = resp
+            .data
+            .ok_or_else(|| anyhow!("prometheus response has no data"))?;
         let Some(sample) = data.result.first() else {
             return Ok(None);
         };

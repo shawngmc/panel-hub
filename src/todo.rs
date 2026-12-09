@@ -103,8 +103,8 @@ impl TodoProvider for TodoTxt {
         let content = tokio::fs::read_to_string(&self.path)
             .await
             .with_context(|| format!("reading {}", self.path.display()))?;
-        let updated = set_line_done(&content, line, done)
-            .ok_or_else(|| anyhow!("no todo item {item_id}"))?;
+        let updated =
+            set_line_done(&content, line, done).ok_or_else(|| anyhow!("no todo item {item_id}"))?;
         // Write to a temp file and rename so a crash never leaves a half-written list.
         let tmp = self.path.with_extension("txt.tmp");
         tokio::fs::write(&tmp, updated).await?;
@@ -121,8 +121,22 @@ mod tests {
     fn parses_open_and_done_items_with_stable_ids() {
         let items = parse_todo("buy milk\nx file taxes\n\nfix sink\n");
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0], TodoItem { id: "todo-0".into(), label: "buy milk".into(), checked: false });
-        assert_eq!(items[1], TodoItem { id: "todo-1".into(), label: "file taxes".into(), checked: true });
+        assert_eq!(
+            items[0],
+            TodoItem {
+                id: "todo-0".into(),
+                label: "buy milk".into(),
+                checked: false
+            }
+        );
+        assert_eq!(
+            items[1],
+            TodoItem {
+                id: "todo-1".into(),
+                label: "file taxes".into(),
+                checked: true
+            }
+        );
         assert_eq!(items[2].id, "todo-3", "blank line keeps its index");
     }
 
