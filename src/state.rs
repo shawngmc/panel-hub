@@ -1,11 +1,13 @@
-//! Per-panel rendering: query metrics, read todos and entity states, build and
-//! validate the view, and keep the last good render for ETags and fallback.
+//! Per-panel rendering. Metrics come from a background cache refreshed on a
+//! timer, so panel requests never trigger Prometheus queries. Also holds the
+//! last good render for ETags and validation fallback.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::anyhow;
+use futures_util::future::join_all;
 use sha2::{Digest, Sha256};
 
 use crate::config::{Config, PanelConfig};
@@ -14,6 +16,9 @@ use crate::layout;
 use crate::prometheus::MetricSource;
 use crate::todo::TodoProvider;
 use crate::view::{self, Known, View, SCHEMA_VERSION};
+
+/// Upper bound on one Prometheus query, so a hung server can't stall a refresh.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A rendered view ready to serve.
 #[derive(Debug, Clone)]
@@ -24,13 +29,20 @@ pub struct Rendered {
     pub body: Vec<u8>,
 }
 
+#[derive(Default)]
+struct MetricCache {
+    /// Last successful value per metric ID, with when it was read.
+    good: HashMap<String, (f64, Instant)>,
+    /// Metrics whose most recent refresh failed.
+    failing: HashSet<String>,
+}
+
 pub struct AppState {
     pub config: Config,
     metrics: Arc<dyn MetricSource>,
     pub todo: Arc<dyn TodoProvider>,
     pub ha: Arc<dyn HomeAssistant>,
-    /// Last successful reading per metric ID, used when a query fails.
-    last_good: Mutex<HashMap<String, f64>>,
+    cache: Mutex<MetricCache>,
     /// Last served render per panel ID.
     rendered: Mutex<HashMap<String, Rendered>>,
 }
@@ -54,33 +66,99 @@ impl AppState {
             metrics,
             todo,
             ha,
-            last_good: Mutex::new(HashMap::new()),
+            cache: Mutex::new(MetricCache::default()),
             rendered: Mutex::new(HashMap::new()),
         }
     }
 
+    fn refresh_interval(&self) -> Duration {
+        Duration::from_secs(self.config.refresh_secs)
+    }
+
+    /// A reading older than this is shown as stale even if the last refresh didn't fail.
+    fn stale_after(&self) -> Duration {
+        self.refresh_interval() * 3
+    }
+
+    /// Query every metric once, in parallel, and update the cache.
+    ///
+    /// A failed query keeps the last good value and marks it failing. A query that
+    /// returns no series clears the value, so the panel shows "—".
+    pub async fn refresh_metrics(&self) {
+        let queries = self.config.metrics.iter().map(|spec| async move {
+            let outcome =
+                match tokio::time::timeout(QUERY_TIMEOUT, self.metrics.instant(&spec.promql)).await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow!(
+                        "query timed out after {}s",
+                        QUERY_TIMEOUT.as_secs()
+                    )),
+                };
+            (spec.id.as_str(), outcome)
+        });
+        let results = join_all(queries).await;
+
+        let mut cache = self.cache.lock().unwrap();
+        for (id, outcome) in results {
+            match outcome {
+                Ok(Some(value)) => {
+                    cache.good.insert(id.to_owned(), (value, Instant::now()));
+                    cache.failing.remove(id);
+                }
+                Ok(None) => {
+                    cache.good.remove(id);
+                    cache.failing.remove(id);
+                }
+                Err(e) => {
+                    tracing::warn!(metric = %id, error = %e, "metric query failed");
+                    cache.failing.insert(id.to_owned());
+                }
+            }
+        }
+    }
+
+    /// Run `refresh_metrics` on a timer. The first refresh happens one interval from now;
+    /// call `refresh_metrics` once before serving to have data at startup.
+    pub fn spawn_refresh(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let period = self.refresh_interval();
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                self.refresh_metrics().await;
+            }
+        })
+    }
+
+    /// One stat per configured metric, from the cache. Never queries Prometheus.
+    fn metric_stats(&self) -> Vec<Known> {
+        let cache = self.cache.lock().unwrap();
+        let stale_after = self.stale_after();
+        self.config
+            .metrics
+            .iter()
+            .map(|spec| {
+                let (value, stale) = match cache.good.get(&spec.id) {
+                    Some((value, read_at)) => (
+                        Some(*value),
+                        cache.failing.contains(&spec.id) || read_at.elapsed() > stale_after,
+                    ),
+                    None => (None, false),
+                };
+                layout::metric_stat(spec, value, stale)
+            })
+            .collect()
+    }
+
     /// Render the view for one panel.
     ///
-    /// - A failed metric query falls back to its last good value, marked stale.
+    /// - Metrics come from the cache. Stale readings are marked as such.
     /// - If the todo source fails, the error is returned and the route answers 503.
     /// - If the new view fails validation, the last good render is served instead.
     pub async fn render(&self, panel: &PanelConfig) -> anyhow::Result<Rendered> {
-        let mut stats: Vec<Known> = Vec::with_capacity(self.config.metrics.len());
-        for spec in &self.config.metrics {
-            let (value, stale) = match self.metrics.instant(&spec.promql).await {
-                Ok(Some(v)) => {
-                    self.last_good.lock().unwrap().insert(spec.id.clone(), v);
-                    (Some(v), false)
-                }
-                Ok(None) => (None, false),
-                Err(e) => {
-                    tracing::warn!(metric = %spec.id, error = %e, "metric query failed");
-                    let last = self.last_good.lock().unwrap().get(&spec.id).copied();
-                    (last, last.is_some())
-                }
-            };
-            stats.push(layout::metric_stat(spec, value, stale));
-        }
+        let stats = self.metric_stats();
 
         let todos = self.todo.list().await?;
         let toggles: Vec<Known> = self

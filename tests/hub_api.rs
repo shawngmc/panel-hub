@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -19,6 +20,7 @@ const KITCHEN: &str = "ha.kitchen_light.toggle";
 const PANEL_ALLOWED: &[&str] = &["todo.check", KITCHEN];
 
 struct FakeMetrics {
+    calls: AtomicUsize,
     /// Keyed by PromQL text.
     values: HashMap<String, f64>,
     fail: Mutex<bool>,
@@ -27,6 +29,7 @@ struct FakeMetrics {
 #[async_trait]
 impl MetricSource for FakeMetrics {
     async fn instant(&self, promql: &str) -> anyhow::Result<Option<f64>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         if *self.fail.lock().unwrap() {
             anyhow::bail!("prometheus unreachable");
         }
@@ -80,16 +83,18 @@ impl HomeAssistant for FakeHa {
 
 struct Harness {
     app: Router,
+    state: Arc<AppState>,
     metrics: Arc<FakeMetrics>,
     todo: Arc<FakeTodo>,
     ha: Arc<FakeHa>,
 }
 
-fn harness() -> Harness {
+async fn harness() -> Harness {
     let config = Config {
         listen: "unused".into(),
         prometheus_url: "unused".into(),
         todo_path: PathBuf::new(),
+        refresh_secs: 15,
         ha_url: None,
         ha_token_env: None,
         metrics: vec![
@@ -131,6 +136,7 @@ fn harness() -> Harness {
     let metrics = Arc::new(FakeMetrics {
         values: HashMap::from([("cpu_q".to_string(), 42.0), ("mem_q".to_string(), 71.5)]),
         fail: Mutex::new(false),
+        calls: AtomicUsize::new(0),
     });
     let todo = Arc::new(FakeTodo {
         items: Mutex::new(vec![
@@ -160,8 +166,10 @@ fn harness() -> Harness {
         todo.clone() as Arc<dyn TodoProvider>,
         ha.clone() as Arc<dyn HomeAssistant>,
     ));
+    state.refresh_metrics().await;
     Harness {
-        app: http::router(state),
+        app: http::router(state.clone()),
+        state,
         metrics,
         todo,
         ha,
@@ -215,7 +223,7 @@ fn etag_of(resp: &axum::response::Response) -> String {
 
 #[tokio::test]
 async fn serves_a_valid_view_with_etag() {
-    let h = harness();
+    let h = harness().await;
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let etag = etag_of(&resp);
@@ -228,7 +236,7 @@ async fn serves_a_valid_view_with_etag() {
 
 #[tokio::test]
 async fn toggle_reflects_ha_state() {
-    let h = harness();
+    let h = harness().await;
     let text = body_text(get_view(&h.app, "hub-main", None).await).await;
     assert!(
         text.contains("\"state\":\"on\""),
@@ -239,7 +247,7 @@ async fn toggle_reflects_ha_state() {
 
 #[tokio::test]
 async fn unchanged_view_returns_304() {
-    let h = harness();
+    let h = harness().await;
     let first = get_view(&h.app, "hub-main", None).await;
     let etag = etag_of(&first);
 
@@ -250,7 +258,7 @@ async fn unchanged_view_returns_304() {
 
 #[tokio::test]
 async fn changed_todo_changes_etag() {
-    let h = harness();
+    let h = harness().await;
     let first = get_view(&h.app, "hub-main", None).await;
     let etag = etag_of(&first);
 
@@ -262,7 +270,7 @@ async fn changed_todo_changes_etag() {
 
 #[tokio::test]
 async fn changed_ha_state_changes_etag() {
-    let h = harness();
+    let h = harness().await;
     let first = get_view(&h.app, "hub-main", None).await;
     let etag = etag_of(&first);
 
@@ -277,14 +285,14 @@ async fn changed_ha_state_changes_etag() {
 
 #[tokio::test]
 async fn unknown_panel_is_not_found() {
-    let h = harness();
+    let h = harness().await;
     let resp = get_view(&h.app, "nope", None).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn checking_a_todo_updates_the_list() {
-    let h = harness();
+    let h = harness().await;
     let body = r#"{"request_id":"r1","command_id":"todo.check","args":{"item_id":"todo-0","checked":true}}"#;
     let resp = post_command(&h.app, Some("hub-main"), body).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
@@ -293,7 +301,7 @@ async fn checking_a_todo_updates_the_list() {
 
 #[tokio::test]
 async fn toggle_command_calls_ha_toggle_service() {
-    let h = harness();
+    let h = harness().await;
     let body = format!(r#"{{"request_id":"r4","command_id":"{KITCHEN}","args":{{}}}}"#);
     let resp = post_command(&h.app, Some("hub-main"), &body).await;
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
@@ -310,7 +318,7 @@ async fn toggle_command_calls_ha_toggle_service() {
 
 #[tokio::test]
 async fn command_outside_allowlist_is_forbidden() {
-    let h = harness();
+    let h = harness().await;
     let body = r#"{"request_id":"r2","command_id":"ha.door.unlock","args":{}}"#;
     let resp = post_command(&h.app, Some("locked"), body).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
@@ -319,7 +327,7 @@ async fn command_outside_allowlist_is_forbidden() {
 
 #[tokio::test]
 async fn command_without_panel_identity_is_unauthorized() {
-    let h = harness();
+    let h = harness().await;
     let body = r#"{"request_id":"r3","command_id":"todo.check","args":{"item_id":"todo-0","checked":true}}"#;
     let resp = post_command(&h.app, None, body).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
@@ -327,11 +335,12 @@ async fn command_without_panel_identity_is_unauthorized() {
 
 #[tokio::test]
 async fn failed_metric_query_serves_last_good_value_marked_stale() {
-    let h = harness();
+    let h = harness().await;
     let first = get_view(&h.app, "hub-main", None).await;
     assert_eq!(first.status(), StatusCode::OK);
 
     *h.metrics.fail.lock().unwrap() = true;
+    h.state.refresh_metrics().await;
     let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let text = body_text(resp).await;
@@ -343,7 +352,57 @@ async fn failed_metric_query_serves_last_good_value_marked_stale() {
 
 #[tokio::test]
 async fn invalid_view_without_previous_render_is_unavailable() {
-    let h = harness();
+    let h = harness().await;
     let resp = get_view(&h.app, "locked", None).await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn requests_do_not_query_prometheus() {
+    let h = harness().await;
+    let after_startup = h.metrics.calls.load(Ordering::SeqCst);
+    assert_eq!(after_startup, 2, "one query per metric at startup");
+
+    for _ in 0..3 {
+        assert_eq!(
+            get_view(&h.app, "hub-main", None).await.status(),
+            StatusCode::OK
+        );
+    }
+    assert_eq!(h.metrics.calls.load(Ordering::SeqCst), after_startup);
+}
+
+#[tokio::test]
+async fn metrics_recover_after_a_failed_refresh() {
+    let h = harness().await;
+    *h.metrics.fail.lock().unwrap() = true;
+    h.state.refresh_metrics().await;
+    let stale = body_text(get_view(&h.app, "hub-main", None).await).await;
+    assert!(stale.contains("(stale)"));
+
+    *h.metrics.fail.lock().unwrap() = false;
+    h.state.refresh_metrics().await;
+    let fresh = body_text(get_view(&h.app, "hub-main", None).await).await;
+    assert!(
+        !fresh.contains("(stale)"),
+        "marker should clear after a good refresh"
+    );
+    assert!(
+        fresh.contains("\"value\":\"42\""),
+        "fresh value expected in {fresh}"
+    );
+}
+
+#[tokio::test]
+async fn refresh_changes_etag_only_when_values_change() {
+    let h = harness().await;
+    let etag = etag_of(&get_view(&h.app, "hub-main", None).await);
+
+    h.state.refresh_metrics().await;
+    let same = get_view(&h.app, "hub-main", Some(&etag)).await;
+    assert_eq!(
+        same.status(),
+        StatusCode::NOT_MODIFIED,
+        "unchanged metrics keep the ETag"
+    );
 }

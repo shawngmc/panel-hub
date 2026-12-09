@@ -16,6 +16,9 @@ pub struct Config {
     pub prometheus_url: String,
     /// Path to the todo.txt file used by the todo provider.
     pub todo_path: PathBuf,
+    /// How often the hub queries Prometheus. Panels never trigger queries.
+    #[serde(default = "default_refresh_secs")]
+    pub refresh_secs: u64,
     /// Home Assistant WebSocket endpoint. Omit to run without Home Assistant.
     #[serde(default)]
     pub ha_url: Option<String>,
@@ -62,6 +65,10 @@ pub struct PanelConfig {
     pub allowed_commands: Vec<String>,
 }
 
+fn default_refresh_secs() -> u64 {
+    15
+}
+
 impl Config {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path)
@@ -74,6 +81,9 @@ impl Config {
     /// Check settings that serde cannot: entity IDs, duplicate commands, and
     /// panel allowlists that name commands which don't exist.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if self.refresh_secs == 0 {
+            bail!("refresh_secs must be at least 1");
+        }
         let mut known: Vec<&str> = vec![TODO_COMMAND];
         for toggle in &self.toggles {
             if !toggle.entity_id.contains('.') {

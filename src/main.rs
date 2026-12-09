@@ -34,6 +34,9 @@ async fn main() -> anyhow::Result<()> {
     let metrics = Arc::new(PrometheusClient::new(config.prometheus_url.clone()));
     let todo = Arc::new(TodoTxt::new(config.todo_path.clone()));
     let state = Arc::new(AppState::new(config, metrics, todo, ha));
+    // Load metrics before serving, so the first panel request has data.
+    state.refresh_metrics().await;
+    state.clone().spawn_refresh();
 
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
