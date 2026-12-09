@@ -1,0 +1,111 @@
+{
+  "schema": "v1",
+  "panel": "hub-main",
+  "generated_at": 1796774400,
+  "root": {
+    "type": "grid",
+    "id": "root",
+    "columns": 2,
+    "children": [
+      {
+        "type": "card",
+        "id": "homelab",
+        "title": "Homelab",
+        "children": [
+          {
+            "type": "stack",
+            "id": "homelab-stats",
+            "direction": "vertical",
+            "gap": 8,
+            "children": [
+              { "type": "stat", "id": "cpu", "label": "CPU", "value": "42", "unit": "%", "status": "ok" },
+              {
+                "type": "gauge",
+                "id": "mem",
+                "label": "Memory",
+                "value": 71.5,
+                "min": 0,
+                "max": 100,
+                "thresholds": [
+                  { "at": 80, "status": "warn" },
+                  { "at": 92, "status": "crit" }
+                ]
+              },
+              {
+                "type": "gauge",
+                "id": "disk-tank",
+                "label": "Disk tank",
+                "value": 88,
+                "min": 0,
+                "max": 100,
+                "thresholds": [
+                  { "at": 80, "status": "warn" },
+                  { "at": 92, "status": "crit" }
+                ]
+              },
+              {
+                "type": "sparkline",
+                "id": "cpu-1h",
+                "label": "CPU, last hour",
+                "range_secs": 3600,
+                "points": [
+                  { "t": 1796770800, "v": 31.0 },
+                  { "t": 1796771400, "v": 35.5 },
+                  { "t": 1796772000, "v": 40.2 }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "card",
+        "id": "services",
+        "title": "Services",
+        "footer": "Updated 12:00",
+        "children": [
+          { "type": "stat", "id": "svc-up", "label": "Up", "value": "14/15", "status": "warn" },
+          { "type": "text", "id": "svc-note", "text": "grafana: restarting", "size": "small" }
+        ]
+      },
+      {
+        "type": "card",
+        "id": "todo",
+        "title": "Todo",
+        "children": [
+          {
+            "type": "checklist",
+            "id": "todo-list",
+            "command_id": "todo.check",
+            "items": [
+              { "id": "i1", "label": "Replace UPS battery", "checked": false },
+              { "id": "i2", "label": "Rotate API tokens", "checked": true }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "card",
+        "id": "kitchen",
+        "title": "Kitchen",
+        "children": [
+          {
+            "type": "toggle",
+            "id": "kitchen-light",
+            "label": "Ceiling",
+            "entity_id": "light.kitchen_ceiling",
+            "state": "on",
+            "command_id": "ha.kitchen_light.toggle"
+          },
+          {
+            "type": "button",
+            "id": "btn-movie",
+            "label": "Movie night",
+            "command_id": "ha.scene.movie_night",
+            "enabled": true
+          }
+        ]
+      }
+    ]
+  }
+}

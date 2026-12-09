@@ -1,0 +1,25 @@
+# Example hub config. Panels never send queries; everything they can show is defined here.
+
+listen = "127.0.0.1:8080"
+prometheus_url = "http://prometheus.internal:9090"
+todo_path = "/data/todo.txt"
+
+[[metrics]]
+id = "cpu"
+label = "CPU"
+unit = "%"
+promql = '100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)'
+warn_at = 80.0
+crit_at = 95.0
+
+[[metrics]]
+id = "mem"
+label = "Memory"
+unit = "%"
+promql = '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)'
+warn_at = 85.0
+crit_at = 95.0
+
+[[panels]]
+id = "hub-main"
+allowed_commands = ["todo.check"]
