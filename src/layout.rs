@@ -2,7 +2,7 @@
 
 use crate::config::{MetricSpec, ToggleSpec};
 use crate::todo::TodoItem;
-use crate::view::{CheckItem, Direction, Known, Node, Status, ToggleState};
+use crate::view::{CheckItem, Direction, Known, Node, Status, TextSize, ToggleState, Weight};
 
 /// Command ID the todo checklist sends when an item is checked or unchecked.
 pub const TODO_COMMAND: &str = "todo.check";
@@ -73,7 +73,12 @@ fn card(id: &str, title: &str, children: Vec<Node>) -> Node {
     })
 }
 
-pub fn build_root(stats: Vec<Known>, todos: &[TodoItem], toggles: Vec<Known>) -> Node {
+pub fn build_root(
+    clock: Option<Node>,
+    stats: Vec<Known>,
+    todos: &[TodoItem],
+    toggles: Vec<Known>,
+) -> Node {
     let homelab = card(
         "homelab",
         "Homelab",
@@ -103,7 +108,7 @@ pub fn build_root(stats: Vec<Known>, todos: &[TodoItem], toggles: Vec<Known>) ->
         })],
     );
 
-    let mut cards = vec![homelab, todo];
+    let mut cards: Vec<Node> = clock.into_iter().chain([homelab, todo]).collect();
     if !toggles.is_empty() {
         cards.push(card(
             "rooms",
@@ -122,4 +127,26 @@ pub fn build_root(stats: Vec<Known>, todos: &[TodoItem], toggles: Vec<Known>) ->
         columns: 2,
         children: cards,
     })
+}
+
+/// Clock card. `time` and `date` are already formatted in the panel's time zone.
+pub fn clock_card(time: String, date: String) -> Node {
+    card(
+        "clock",
+        "Time",
+        vec![
+            Node::Known(Known::Text {
+                id: "clock-time".into(),
+                text: time,
+                size: TextSize::Display,
+                weight: Weight::Bold,
+            }),
+            Node::Known(Known::Text {
+                id: "clock-date".into(),
+                text: date,
+                size: TextSize::Body,
+                weight: Weight::Normal,
+            }),
+        ],
+    )
 }

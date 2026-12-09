@@ -15,5 +15,6 @@ pub mod http;
 pub mod layout;
 pub mod prometheus;
 pub mod state;
+pub mod time_source;
 pub mod todo;
 pub mod view;

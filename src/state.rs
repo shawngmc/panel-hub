@@ -10,10 +10,11 @@ use anyhow::anyhow;
 use futures_util::future::join_all;
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, PanelConfig};
+use crate::config::{ClockConfig, Config, PanelConfig};
 use crate::ha::HomeAssistant;
 use crate::layout;
 use crate::prometheus::MetricSource;
+use crate::time_source::TimeSource;
 use crate::todo::TodoProvider;
 use crate::view::{self, Known, View, SCHEMA_VERSION};
 
@@ -42,6 +43,7 @@ pub struct AppState {
     metrics: Arc<dyn MetricSource>,
     pub todo: Arc<dyn TodoProvider>,
     pub ha: Arc<dyn HomeAssistant>,
+    pub time: Arc<dyn TimeSource>,
     cache: Mutex<MetricCache>,
     /// Last served render per panel ID.
     rendered: Mutex<HashMap<String, Rendered>>,
@@ -60,12 +62,14 @@ impl AppState {
         metrics: Arc<dyn MetricSource>,
         todo: Arc<dyn TodoProvider>,
         ha: Arc<dyn HomeAssistant>,
+        time: Arc<dyn TimeSource>,
     ) -> Self {
         Self {
             config,
             metrics,
             todo,
             ha,
+            time,
             cache: Mutex::new(MetricCache::default()),
             rendered: Mutex::new(HashMap::new()),
         }
@@ -167,7 +171,8 @@ impl AppState {
             .iter()
             .map(|t| layout::toggle(t, self.ha.entity_state(&t.entity_id).as_deref()))
             .collect();
-        let root = layout::build_root(stats, &todos, toggles);
+        let clock = self.config.clock.as_ref().map(|c| self.clock_card(c));
+        let root = layout::build_root(clock, stats, &todos, toggles);
 
         let allowed: Vec<&str> = panel.allowed_commands.iter().map(String::as_str).collect();
         let draft = View {
@@ -201,6 +206,21 @@ impl AppState {
         };
         served.insert(panel.id.clone(), out.clone());
         Ok(out)
+    }
+
+    /// Clock card with the time formatted in the configured zone.
+    fn clock_card(&self, cfg: &ClockConfig) -> crate::view::Node {
+        let zone: chrono_tz::Tz = cfg.timezone.parse().unwrap_or(chrono_tz::UTC);
+        let local = self.time.now_utc().with_timezone(&zone);
+        let time_format = if cfg.show_seconds {
+            "%H:%M:%S"
+        } else {
+            "%H:%M"
+        };
+        layout::clock_card(
+            local.format(time_format).to_string(),
+            local.format("%A, %-d %B %Y").to_string(),
+        )
     }
 
     fn last_served(&self, panel_id: &str) -> Option<Rendered> {

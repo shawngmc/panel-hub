@@ -7,11 +7,13 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
-use panel_hub::config::{Config, MetricSpec, PanelConfig, ToggleSpec};
+use chrono::{DateTime, TimeZone, Utc};
+use panel_hub::config::{ClockConfig, Config, MetricSpec, PanelConfig, ToggleSpec};
 use panel_hub::ha::HomeAssistant;
 use panel_hub::http;
 use panel_hub::prometheus::MetricSource;
 use panel_hub::state::AppState;
+use panel_hub::time_source::TimeSource;
 use panel_hub::todo::{TodoItem, TodoProvider};
 use panel_hub::view::{validate, View};
 use tower::ServiceExt;
@@ -81,9 +83,20 @@ impl HomeAssistant for FakeHa {
     }
 }
 
+struct FixedTime {
+    now: Mutex<DateTime<Utc>>,
+}
+
+impl TimeSource for FixedTime {
+    fn now_utc(&self) -> DateTime<Utc> {
+        *self.now.lock().unwrap()
+    }
+}
+
 struct Harness {
     app: Router,
     state: Arc<AppState>,
+    time: Arc<FixedTime>,
     metrics: Arc<FakeMetrics>,
     todo: Arc<FakeTodo>,
     ha: Arc<FakeHa>,
@@ -95,6 +108,10 @@ async fn harness() -> Harness {
         prometheus_url: "unused".into(),
         todo_path: PathBuf::new(),
         refresh_secs: 15,
+        clock: Some(ClockConfig {
+            timezone: "America/Los_Angeles".into(),
+            show_seconds: true,
+        }),
         ha_url: None,
         ha_token_env: None,
         metrics: vec![
@@ -160,16 +177,22 @@ async fn harness() -> Harness {
         calls: Mutex::new(Vec::new()),
     });
 
+    // 22:05:33 UTC is 14:05:33 in Los Angeles on Wednesday 9 December 2026.
+    let time = Arc::new(FixedTime {
+        now: Mutex::new(Utc.with_ymd_and_hms(2026, 12, 9, 22, 5, 33).unwrap()),
+    });
     let state = Arc::new(AppState::new(
         config,
         metrics.clone() as Arc<dyn MetricSource>,
         todo.clone() as Arc<dyn TodoProvider>,
         ha.clone() as Arc<dyn HomeAssistant>,
+        time.clone() as Arc<dyn TimeSource>,
     ));
     state.refresh_metrics().await;
     Harness {
         app: http::router(state.clone()),
         state,
+        time,
         metrics,
         todo,
         ha,
@@ -405,4 +428,26 @@ async fn refresh_changes_etag_only_when_values_change() {
         StatusCode::NOT_MODIFIED,
         "unchanged metrics keep the ETag"
     );
+}
+
+#[tokio::test]
+async fn clock_shows_time_and_date_in_the_panel_zone() {
+    let h = harness().await;
+    let text = body_text(get_view(&h.app, "hub-main", None).await).await;
+    assert!(text.contains("\"text\":\"14:05:33\""), "{text}");
+    assert!(
+        text.contains("\"text\":\"Wednesday, 9 December 2026\""),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn clock_change_changes_the_etag() {
+    let h = harness().await;
+    let etag = etag_of(&get_view(&h.app, "hub-main", None).await);
+
+    *h.time.now.lock().unwrap() = Utc.with_ymd_and_hms(2026, 12, 9, 22, 5, 34).unwrap();
+    let next = get_view(&h.app, "hub-main", Some(&etag)).await;
+    assert_eq!(next.status(), StatusCode::OK, "a new second is a new view");
+    assert!(body_text(next).await.contains("\"text\":\"14:05:34\""));
 }

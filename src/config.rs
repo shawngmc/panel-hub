@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use serde::Deserialize;
 
 use crate::layout::TODO_COMMAND;
@@ -30,6 +30,9 @@ pub struct Config {
     pub metrics: Vec<MetricSpec>,
     #[serde(default)]
     pub toggles: Vec<ToggleSpec>,
+    /// Optional clock card, computed per request.
+    #[serde(default)]
+    pub clock: Option<ClockConfig>,
     #[serde(default)]
     pub panels: Vec<PanelConfig>,
 }
@@ -57,6 +60,19 @@ pub struct ToggleSpec {
     pub entity_id: String,
 }
 
+/// Clock card settings. The time zone is an IANA name, e.g. "America/Los_Angeles".
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClockConfig {
+    pub timezone: String,
+    /// With seconds, the clock changes every second. Handy for checking update timing.
+    #[serde(default = "default_true")]
+    pub show_seconds: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Per-panel settings. `allowed_commands` is the panel's command allowlist.
 #[derive(Debug, Clone, Deserialize)]
 pub struct PanelConfig {
@@ -81,6 +97,12 @@ impl Config {
     /// Check settings that serde cannot: entity IDs, duplicate commands, and
     /// panel allowlists that name commands which don't exist.
     pub fn validate(&self) -> anyhow::Result<()> {
+        if let Some(clock) = &self.clock {
+            clock
+                .timezone
+                .parse::<chrono_tz::Tz>()
+                .map_err(|_| anyhow!("unknown time zone {}", clock.timezone))?;
+        }
         if self.refresh_secs == 0 {
             bail!("refresh_secs must be at least 1");
         }
@@ -143,6 +165,17 @@ mod tests {
         );
         let config: Config = toml::from_str(&text).unwrap();
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_unknown_time_zone() {
+        let text = format!("{}\n[clock]\ntimezone = \"Mars/Olympus\"\n", base("", ""));
+        let config: Config = toml::from_str(&text).unwrap();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("Mars/Olympus"));
     }
 
     #[test]
