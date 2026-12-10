@@ -1,0 +1,20 @@
+[package]
+name = "panel-client"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Standalone crate: builds separately from the hub so its dependencies stay
+# out of the hub's build.
+[workspace]
+
+[dependencies]
+panel-hub = { path = ".." }
+slint = "1.19"
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[build-dependencies]
+slint-build = "1.19"
