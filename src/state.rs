@@ -181,7 +181,7 @@ impl AppState {
             generated_at: 0,
             root,
         };
-        if let Err(errs) = view::validate(&draft, &allowed) {
+        if let Err(errs) = view::validate(&draft, &allowed, &[]) {
             tracing::error!(panel = %panel.id, errors = ?errs, "view failed validation");
             return self
                 .last_served(&panel.id)

@@ -253,7 +253,7 @@ async fn serves_a_valid_view_with_etag() {
     assert!(etag.starts_with('"') && etag.ends_with('"'));
 
     let view: View = serde_json::from_str(&body_text(resp).await).unwrap();
-    validate(&view, PANEL_ALLOWED).expect("served view validates");
+    validate(&view, PANEL_ALLOWED, &[]).expect("served view validates");
     assert_eq!(view.panel, "hub-main");
 }
 

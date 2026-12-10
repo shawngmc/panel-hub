@@ -69,3 +69,29 @@ These go beyond the draft's outline. Change them if they are wrong.
 - WebSocket diff format (`/v1/panels/{id}/events`). Not designed yet.
 - Protobuf later (draft section 4.4).
 - Whether `gap` and `range_secs` should be units or pixels.
+
+## `board`
+
+A fixed grid with explicit placement. Use it when children need spans, or when
+some positions should stay empty and show the background.
+
+```json
+{
+  "type": "board", "id": "main", "rows": 6, "columns": 12, "gap": 1,
+  "background": {"color": "#101418", "image": "wall", "fit": "cover"},
+  "cells": [
+    {"x": 0, "y": 0, "width": 4, "height": 2, "child": {"type": "card", "id": "clock", "...": "..."}},
+    {"x": 4, "y": 0, "width": 4, "height": 6, "child": {"type": "checklist", "id": "todo", "...": "..."}}
+  ]
+}
+```
+
+- `rows` and `columns` are 1–24. `cells` holds at most 256 entries.
+- A cell's `x`, `y`, `width`, `height` are in board cells, origin top left. `width` and `height` are at least 1, and the cell must fit inside the board.
+- Cells may not overlap. Positions no cell covers are transparent, so the background shows through.
+- `gap` is in logical units. Renderers choose the scale.
+- `background.color` is `#RRGGBB`. `background.image` is an asset ID the hub serves. `fit` is `cover` (default), `contain`, or `stretch`.
+- Asset IDs are lowercase letters, digits, `-`, `_` and `.`, up to 64 bytes.
+- Validation takes the configured asset IDs as a second list, so a view that names an unknown asset is rejected.
+
+`grid` remains the flow layout for content that should wrap without fixed placement.

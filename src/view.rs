@@ -21,6 +21,8 @@ pub const MAX_DEPTH: usize = 8;
 pub const MAX_GRID_COLUMNS: u8 = 12;
 pub const MAX_SPARKLINE_POINTS: usize = 1440;
 pub const MAX_STRING_BYTES: usize = 512;
+pub const MAX_BOARD_DIM: u8 = 24;
+pub const MAX_BOARD_CELLS: usize = 256;
 
 /// Primitive types this build knows how to parse. Anything else is `Unknown`.
 const KNOWN_TYPES: &[&str] = &[
@@ -34,6 +36,7 @@ const KNOWN_TYPES: &[&str] = &[
     "text",
     "grid",
     "stack",
+    "board",
 ];
 
 /// Top-level document served by `GET /v1/panels/{id}/view`.
@@ -196,6 +199,18 @@ pub enum Known {
         gap: u8,
         children: Vec<Node>,
     },
+    /// A grid with explicit placement. Cells no child covers show the background.
+    Board {
+        id: String,
+        rows: u8,
+        columns: u8,
+        /// Space between cells, in logical units. Renderers choose the scale.
+        #[serde(default)]
+        gap: u8,
+        #[serde(default)]
+        background: Option<Background>,
+        cells: Vec<Cell>,
+    },
 }
 
 impl Node {
@@ -221,6 +236,7 @@ impl Known {
             Known::Text { .. } => "text",
             Known::Grid { .. } => "grid",
             Known::Stack { .. } => "stack",
+            Known::Board { .. } => "board",
         }
     }
 }
@@ -248,7 +264,39 @@ impl Serialize for Node {
     }
 }
 
-/// Client command as sent to `POST /v1/commands`. Panels never send PromQL or entity IDs.
+/// Board background, drawn behind every cell.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Background {
+    /// `#RRGGBB`.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Asset ID, served by the hub at `/v1/assets/{id}`.
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub fit: Fit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Fit {
+    #[default]
+    Cover,
+    Contain,
+    Stretch,
+}
+
+/// A child placed on a board. Coordinates are in board cells, origin at the top left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cell {
+    pub x: u8,
+    pub y: u8,
+    pub width: u8,
+    pub height: u8,
+    pub child: Node,
+}
+
+/// /// Client command as sent to `POST /v1/commands`. Panels never send PromQL or entity IDs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Command {
     /// Client-chosen ID, used for idempotent retries.
@@ -258,13 +306,32 @@ pub struct Command {
     pub args: Value,
 }
 
+/// Asset IDs: lowercase letters, digits, `-`, `_` and `.`, up to 64 bytes.
+pub fn is_valid_asset_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// Validate a view before publishing it.
 ///
 /// `allowed_commands` is the set of command IDs this panel may reference.
+/// `assets` is the set of asset IDs the hub serves.
 /// Returns every problem found, not just the first.
-pub fn validate(view: &View, allowed_commands: &[&str]) -> Result<(), Vec<String>> {
+pub fn validate(
+    view: &View,
+    allowed_commands: &[&str],
+    assets: &[&str],
+) -> Result<(), Vec<String>> {
     let mut v = Validator {
         allowed: allowed_commands,
+        assets,
         ids: HashSet::new(),
         errors: Vec::new(),
     };
@@ -284,6 +351,7 @@ pub fn validate(view: &View, allowed_commands: &[&str]) -> Result<(), Vec<String
 
 struct Validator<'a> {
     allowed: &'a [&'a str],
+    assets: &'a [&'a str],
     ids: HashSet<String>,
     errors: Vec<String>,
 }
@@ -442,6 +510,75 @@ impl Validator<'_> {
                 }
                 for (i, child) in children.iter().enumerate() {
                     self.node(child, depth + 1, &format!("{path}.children[{i}]"));
+                }
+            }
+            Known::Board {
+                id,
+                rows,
+                columns,
+                background,
+                cells,
+                ..
+            } => {
+                self.check_id(id, path);
+                if *rows == 0 || *rows > MAX_BOARD_DIM || *columns == 0 || *columns > MAX_BOARD_DIM
+                {
+                    self.err(
+                        path,
+                        format!("rows and columns must be 1..={MAX_BOARD_DIM}"),
+                    );
+                    return;
+                }
+                if cells.len() > MAX_BOARD_CELLS {
+                    self.err(path, format!("more than {MAX_BOARD_CELLS} cells"));
+                }
+                if let Some(bg) = background {
+                    if let Some(color) = &bg.color {
+                        if !is_hex_color(color) {
+                            self.err(
+                                path,
+                                format!("background color `{color}` must look like #RRGGBB"),
+                            );
+                        }
+                    }
+                    if let Some(image) = &bg.image {
+                        if !self.assets.contains(&image.as_str()) {
+                            self.err(
+                                path,
+                                format!("background image `{image}` is not a known asset"),
+                            );
+                        }
+                    }
+                }
+                let (rows, columns) = (*rows as usize, *columns as usize);
+                let mut occupied = vec![false; rows * columns];
+                for (i, cell) in cells.iter().enumerate() {
+                    let cell_path = format!("{path}.cells[{i}]");
+                    let (x, y) = (cell.x as usize, cell.y as usize);
+                    let (w, h) = (cell.width as usize, cell.height as usize);
+                    if w == 0 || h == 0 {
+                        self.err(&cell_path, "width and height must be at least 1");
+                        continue;
+                    }
+                    if x + w > columns || y + h > rows {
+                        self.err(
+                            &cell_path,
+                            format!("cell lies outside the {rows}x{columns} board"),
+                        );
+                        continue;
+                    }
+                    let mut overlaps = false;
+                    for row in y..y + h {
+                        for col in x..x + w {
+                            let idx = row * columns + col;
+                            overlaps |= occupied[idx];
+                            occupied[idx] = true;
+                        }
+                    }
+                    if overlaps {
+                        self.err(&cell_path, "overlaps another cell");
+                    }
+                    self.node(&cell.child, depth + 1, &format!("{cell_path}.child"));
                 }
             }
             Known::Stack { id, children, .. } => {
