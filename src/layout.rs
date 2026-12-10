@@ -2,7 +2,14 @@
 
 use crate::config::{MetricSpec, ToggleSpec};
 use crate::todo::TodoItem;
-use crate::view::{CheckItem, Direction, Known, Node, Status, TextSize, ToggleState, Weight};
+use crate::view::{
+    Background, Cell, CheckItem, Direction, Known, Node, Status, TextSize, ToggleState, Weight,
+};
+
+/// Hub board size. Cards are placed on it in `build_root`.
+const BOARD_ROWS: u8 = 6;
+const BOARD_COLUMNS: u8 = 12;
+const BOARD_GAP: u8 = 8;
 
 /// Command ID the todo checklist sends when an item is checked or unchecked.
 pub const TODO_COMMAND: &str = "todo.check";
@@ -73,11 +80,22 @@ fn card(id: &str, title: &str, children: Vec<Node>) -> Node {
     })
 }
 
+/// Place the hub cards on a 12x6 board:
+///
+/// ```text
+/// | clock   | todo (4x6)   | rooms |
+/// | homelab |              |       |
+/// |         |              |       |
+/// ```
+///
+/// Without a clock, homelab takes the full left column. Without toggles, the
+/// rooms cell is left out and its space shows the background.
 pub fn build_root(
     clock: Option<Node>,
     stats: Vec<Known>,
     todos: &[TodoItem],
     toggles: Vec<Known>,
+    background: Option<Background>,
 ) -> Node {
     let homelab = card(
         "homelab",
@@ -108,24 +126,57 @@ pub fn build_root(
         })],
     );
 
-    let mut cards: Vec<Node> = clock.into_iter().chain([homelab, todo]).collect();
+    let (homelab_y, homelab_h) = if clock.is_some() { (2, 4) } else { (0, 6) };
+    let mut cells = Vec::new();
+    if let Some(clock) = clock {
+        cells.push(Cell {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+            child: clock,
+        });
+    }
+    cells.push(Cell {
+        x: 0,
+        y: homelab_y,
+        width: 4,
+        height: homelab_h,
+        child: homelab,
+    });
+    cells.push(Cell {
+        x: 4,
+        y: 0,
+        width: 4,
+        height: 6,
+        child: todo,
+    });
     if !toggles.is_empty() {
-        cards.push(card(
-            "rooms",
-            "Rooms",
-            vec![Node::Known(Known::Stack {
-                id: "rooms-controls".into(),
-                direction: Direction::Vertical,
-                gap: 8,
-                children: toggles.into_iter().map(Node::Known).collect(),
-            })],
-        ));
+        cells.push(Cell {
+            x: 8,
+            y: 0,
+            width: 4,
+            height: 3,
+            child: card(
+                "rooms",
+                "Rooms",
+                vec![Node::Known(Known::Stack {
+                    id: "rooms-controls".into(),
+                    direction: Direction::Vertical,
+                    gap: 8,
+                    children: toggles.into_iter().map(Node::Known).collect(),
+                })],
+            ),
+        });
     }
 
-    Node::Known(Known::Grid {
+    Node::Known(Known::Board {
         id: "root".into(),
-        columns: 2,
-        children: cards,
+        rows: BOARD_ROWS,
+        columns: BOARD_COLUMNS,
+        gap: BOARD_GAP,
+        background,
+        cells,
     })
 }
 
@@ -149,4 +200,91 @@ pub fn clock_card(time: String, date: String) -> Node {
             }),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::{validate, View};
+
+    fn cells_of(node: &Node) -> Vec<(u8, u8, u8, u8, String)> {
+        let Node::Known(Known::Board { cells, .. }) = node else {
+            panic!("root is not a board");
+        };
+        cells
+            .iter()
+            .map(|c| {
+                let id = match &c.child {
+                    Node::Known(Known::Card { id, .. }) => id.clone(),
+                    _ => String::new(),
+                };
+                (c.x, c.y, c.width, c.height, id)
+            })
+            .collect()
+    }
+
+    fn toggle_spec() -> ToggleSpec {
+        ToggleSpec {
+            command_id: "ha.kitchen_light.toggle".into(),
+            label: "Kitchen".into(),
+            entity_id: "light.kitchen".into(),
+        }
+    }
+
+    fn valid(root: Node) {
+        let view = View {
+            schema: "v1".into(),
+            panel: "hub-main".into(),
+            generated_at: 0,
+            root,
+        };
+        validate(&view, &[TODO_COMMAND, "ha.kitchen_light.toggle"], &[])
+            .expect("hub layout is valid");
+    }
+
+    #[test]
+    fn full_layout_places_cards_on_the_board() {
+        let clock = clock_card("14:05".into(), "Wed".into());
+        let root = build_root(
+            Some(clock),
+            vec![],
+            &[],
+            vec![toggle(&toggle_spec(), Some("on"))],
+            None,
+        );
+        assert_eq!(
+            cells_of(&root),
+            vec![
+                (0, 0, 4, 2, "clock".into()),
+                (0, 2, 4, 4, "homelab".into()),
+                (4, 0, 4, 6, "todo".into()),
+                (8, 0, 4, 3, "rooms".into()),
+            ]
+        );
+        valid(root);
+    }
+
+    #[test]
+    fn homelab_takes_full_column_without_clock() {
+        let root = build_root(None, vec![], &[], vec![], None);
+        assert_eq!(
+            cells_of(&root),
+            vec![(0, 0, 4, 6, "homelab".into()), (4, 0, 4, 6, "todo".into())]
+        );
+        valid(root);
+    }
+
+    #[test]
+    fn background_is_passed_through() {
+        let bg = Background {
+            color: Some("#101418".into()),
+            image: None,
+            fit: crate::view::Fit::Cover,
+        };
+        let root = build_root(None, vec![], &[], vec![], Some(bg.clone()));
+        let Node::Known(Known::Board { background, .. }) = root else {
+            panic!("not a board");
+        };
+        assert_eq!(background, Some(bg));
+    }
 }

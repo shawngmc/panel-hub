@@ -181,7 +181,8 @@ impl AppState {
             .map(|t| layout::toggle(t, self.ha.entity_state(&t.entity_id).as_deref()))
             .collect();
         let clock = self.config.clock.as_ref().map(|c| self.clock_card(c));
-        let root = layout::build_root(clock, stats, &todos, toggles);
+        let background = self.config.board.as_ref().and_then(|b| b.background());
+        let root = layout::build_root(clock, stats, &todos, toggles, background);
 
         let allowed: Vec<&str> = panel.allowed_commands.iter().map(String::as_str).collect();
         let draft = View {

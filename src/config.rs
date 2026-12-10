@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, Context};
 use serde::Deserialize;
 
 use crate::layout::TODO_COMMAND;
-use crate::view::is_valid_asset_id;
+use crate::view::{is_hex_color, is_valid_asset_id, Background, Fit};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -39,6 +39,35 @@ pub struct Config {
     /// Static files served at `/v1/assets/{id}`, such as background images.
     #[serde(default)]
     pub assets: Vec<AssetSpec>,
+    /// Background for the hub panel's board.
+    #[serde(default)]
+    pub board: Option<BoardConfig>,
+}
+
+/// Background of the hub board. Both fields are optional; with neither set the
+/// board is transparent.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BoardConfig {
+    /// `#RRGGBB`.
+    #[serde(default)]
+    pub background_color: Option<String>,
+    /// Must name an entry in `assets`.
+    #[serde(default)]
+    pub background_image: Option<String>,
+}
+
+impl BoardConfig {
+    /// The view background, or `None` when nothing is configured.
+    pub fn background(&self) -> Option<Background> {
+        if self.background_color.is_none() && self.background_image.is_none() {
+            return None;
+        }
+        Some(Background {
+            color: self.background_color.clone(),
+            image: self.background_image.clone(),
+            fit: Fit::Cover,
+        })
+    }
 }
 
 /// A file the hub serves to panels. Panels refer to it by `id`.
@@ -125,6 +154,18 @@ impl Config {
             }
             asset_ids.push(&asset.id);
         }
+        if let Some(board) = &self.board {
+            if let Some(color) = &board.background_color {
+                if !is_hex_color(color) {
+                    bail!("board background_color {color} must look like #RRGGBB");
+                }
+            }
+            if let Some(image) = &board.background_image {
+                if !asset_ids.contains(&image.as_str()) {
+                    bail!("board background_image {image} is not a configured asset");
+                }
+            }
+        }
         if self.refresh_secs == 0 {
             bail!("refresh_secs must be at least 1");
         }
@@ -208,5 +249,49 @@ mod tests {
         );
         let config: Config = toml::from_str(&text).unwrap();
         assert!(config.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod board_tests {
+    use super::*;
+
+    fn with_board(board: &str) -> String {
+        format!("listen = \"x\"\nprometheus_url = \"x\"\ntodo_path = \"x\"\n{board}\n")
+    }
+
+    #[test]
+    fn rejects_bad_board_color() {
+        let config: Config =
+            toml::from_str(&with_board("[board]\nbackground_color = \"navy\"")).unwrap();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("#RRGGBB"));
+    }
+
+    #[test]
+    fn rejects_board_image_that_is_not_an_asset() {
+        let config: Config =
+            toml::from_str(&with_board("[board]\nbackground_image = \"wall\"")).unwrap();
+        assert!(config
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("not a configured asset"));
+    }
+
+    #[test]
+    fn accepts_board_image_that_is_configured() {
+        let config: Config = toml::from_str(&format!(
+            "{}\n[[assets]]\nid = \"wall\"\npath = \"a\"\ncontent_type = \"image/png\"\n",
+            with_board("[board]\nbackground_image = \"wall\"\nbackground_color = \"#101418\"")
+        ))
+        .unwrap();
+        config.validate().unwrap();
+        let bg = config.board.unwrap().background().unwrap();
+        assert_eq!(bg.image.as_deref(), Some("wall"));
+        assert_eq!(bg.color.as_deref(), Some("#101418"));
     }
 }

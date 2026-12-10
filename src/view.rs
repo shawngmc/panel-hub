@@ -315,7 +315,8 @@ pub fn is_valid_asset_id(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
 }
 
-fn is_hex_color(s: &str) -> bool {
+/// `#RRGGBB`, the only color form panels accept.
+pub fn is_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 

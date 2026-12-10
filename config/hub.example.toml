@@ -39,3 +39,8 @@ allowed_commands = ["todo.check", "ha.kitchen_light.toggle"]
 # id = "wall"
 # path = "/data/assets/wall.jpg"
 # content_type = "image/jpeg"
+
+# Hub board background. Leave both out for a transparent board.
+# [board]
+# background_color = "#101418"
+# background_image = "wall"   # must match an [[assets]] id
