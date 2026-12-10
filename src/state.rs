@@ -10,6 +10,7 @@ use anyhow::anyhow;
 use futures_util::future::join_all;
 use sha2::{Digest, Sha256};
 
+use crate::assets::AssetStore;
 use crate::config::{ClockConfig, Config, PanelConfig};
 use crate::ha::HomeAssistant;
 use crate::layout;
@@ -44,6 +45,7 @@ pub struct AppState {
     pub todo: Arc<dyn TodoProvider>,
     pub ha: Arc<dyn HomeAssistant>,
     pub time: Arc<dyn TimeSource>,
+    pub assets: AssetStore,
     cache: Mutex<MetricCache>,
     /// Last served render per panel ID.
     rendered: Mutex<HashMap<String, Rendered>>,
@@ -70,9 +72,16 @@ impl AppState {
             todo,
             ha,
             time,
+            assets: AssetStore::default(),
             cache: Mutex::new(MetricCache::default()),
             rendered: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Attach the loaded assets. Views may only reference IDs in this store.
+    pub fn with_assets(mut self, assets: AssetStore) -> Self {
+        self.assets = assets;
+        self
     }
 
     fn refresh_interval(&self) -> Duration {
@@ -181,7 +190,8 @@ impl AppState {
             generated_at: 0,
             root,
         };
-        if let Err(errs) = view::validate(&draft, &allowed, &[]) {
+        let asset_ids = self.assets.ids();
+        if let Err(errs) = view::validate(&draft, &allowed, &asset_ids) {
             tracing::error!(panel = %panel.id, errors = ?errs, "view failed validation");
             return self
                 .last_served(&panel.id)

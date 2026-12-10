@@ -95,3 +95,11 @@ some positions should stay empty and show the background.
 - Validation takes the configured asset IDs as a second list, so a view that names an unknown asset is rejected.
 
 `grid` remains the flow layout for content that should wrap without fixed placement.
+
+## Assets
+
+The hub serves configured files at `GET /v1/assets/{id}` with the configured
+`content_type` and an ETag (SHA-256 of the bytes). Panels fetch a background
+image once and revalidate with `If-None-Match`. The hub loads every asset at
+startup and stops if one is missing. A view that names an asset the hub does
+not serve fails validation.

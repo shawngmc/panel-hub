@@ -18,6 +18,7 @@ use crate::view::Command;
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/panels/:id/view", get(get_view))
+        .route("/v1/assets/:id", get(get_asset))
         .route("/v1/commands", post(post_command))
         .with_state(state)
 }
@@ -53,6 +54,32 @@ async fn get_view(
             (header::CONTENT_TYPE, "application/json".to_string()),
         ],
         rendered.body,
+    )
+        .into_response()
+}
+
+async fn get_asset(
+    State(state): State<Arc<AppState>>,
+    Path(asset_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(asset) = state.assets.get(&asset_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let etag = format!("\"{}\"", asset.etag);
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == etag);
+    if unchanged {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    (
+        [
+            (header::ETAG, etag),
+            (header::CONTENT_TYPE, asset.content_type.clone()),
+        ],
+        asset.bytes.to_vec(),
     )
         .into_response()
 }

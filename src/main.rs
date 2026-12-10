@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
+use panel_hub::assets::AssetStore;
 use panel_hub::config::Config;
 use panel_hub::ha::{HaClient, HomeAssistant, NoHomeAssistant};
 use panel_hub::http;
@@ -22,6 +23,7 @@ async fn main() -> anyhow::Result<()> {
         .context("usage: panel-hub <config.toml>")?;
     let config = Config::load(&path)?;
     let listen = config.listen.clone();
+    let assets = AssetStore::load(&config.assets)?;
 
     let ha: Arc<dyn HomeAssistant> = match (&config.ha_url, &config.ha_token_env) {
         (Some(url), Some(var)) => {
@@ -34,13 +36,9 @@ async fn main() -> anyhow::Result<()> {
 
     let metrics = Arc::new(PrometheusClient::new(config.prometheus_url.clone()));
     let todo = Arc::new(TodoTxt::new(config.todo_path.clone()));
-    let state = Arc::new(AppState::new(
-        config,
-        metrics,
-        todo,
-        ha,
-        Arc::new(SystemTimeSource),
-    ));
+    let state = Arc::new(
+        AppState::new(config, metrics, todo, ha, Arc::new(SystemTimeSource)).with_assets(assets),
+    );
     // Load metrics before serving, so the first panel request has data.
     state.refresh_metrics().await;
     state.clone().spawn_refresh();

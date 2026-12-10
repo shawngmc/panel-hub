@@ -9,6 +9,7 @@
 //! - [`state`]: per-panel rendering, last-known-good cache, ETags
 //! - [`http`]: axum routes
 
+pub mod assets;
 pub mod config;
 pub mod ha;
 pub mod http;

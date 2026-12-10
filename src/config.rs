@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context};
 use serde::Deserialize;
 
 use crate::layout::TODO_COMMAND;
+use crate::view::is_valid_asset_id;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -35,6 +36,17 @@ pub struct Config {
     pub clock: Option<ClockConfig>,
     #[serde(default)]
     pub panels: Vec<PanelConfig>,
+    /// Static files served at `/v1/assets/{id}`, such as background images.
+    #[serde(default)]
+    pub assets: Vec<AssetSpec>,
+}
+
+/// A file the hub serves to panels. Panels refer to it by `id`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AssetSpec {
+    pub id: String,
+    pub path: PathBuf,
+    pub content_type: String,
 }
 
 /// A fixed PromQL query shown as a stat on the homelab card.
@@ -102,6 +114,16 @@ impl Config {
                 .timezone
                 .parse::<chrono_tz::Tz>()
                 .map_err(|_| anyhow!("unknown time zone {}", clock.timezone))?;
+        }
+        let mut asset_ids: Vec<&str> = Vec::new();
+        for asset in &self.assets {
+            if !is_valid_asset_id(&asset.id) {
+                bail!("asset id {:?} is not valid", asset.id);
+            }
+            if asset_ids.contains(&asset.id.as_str()) {
+                bail!("duplicate asset id {}", asset.id);
+            }
+            asset_ids.push(&asset.id);
         }
         if self.refresh_secs == 0 {
             bail!("refresh_secs must be at least 1");

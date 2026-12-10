@@ -114,6 +114,7 @@ async fn harness() -> Harness {
         }),
         ha_url: None,
         ha_token_env: None,
+        assets: Vec::new(),
         metrics: vec![
             MetricSpec {
                 id: "cpu".into(),

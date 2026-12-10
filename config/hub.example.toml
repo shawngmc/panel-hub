@@ -33,3 +33,9 @@ entity_id = "light.kitchen_ceiling"
 [[panels]]
 id = "hub-main"
 allowed_commands = ["todo.check", "ha.kitchen_light.toggle"]
+
+# Static files served to panels at /v1/assets/{id}, for example board backgrounds.
+# [[assets]]
+# id = "wall"
+# path = "/data/assets/wall.jpg"
+# content_type = "image/jpeg"
