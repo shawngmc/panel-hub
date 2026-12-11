@@ -8,7 +8,9 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, TimeZone, Utc};
-use panel_hub::config::{ClockConfig, Config, MetricSpec, PanelConfig, ToggleSpec};
+use panel_hub::config::{
+    CellConfig, ClockConfig, Config, LayoutConfig, MetricSpec, PanelConfig, ToggleSpec, Widget,
+};
 use panel_hub::ha::HomeAssistant;
 use panel_hub::http;
 use panel_hub::prometheus::MetricSource;
@@ -41,11 +43,15 @@ impl MetricSource for FakeMetrics {
 
 struct FakeTodo {
     items: Mutex<Vec<TodoItem>>,
+    fail: Mutex<bool>,
 }
 
 #[async_trait]
 impl TodoProvider for FakeTodo {
     async fn list(&self) -> anyhow::Result<Vec<TodoItem>> {
+        if *self.fail.lock().unwrap() {
+            anyhow::bail!("todo file unreadable");
+        }
         Ok(self.items.lock().unwrap().clone())
     }
     async fn set_done(&self, item_id: &str, done: bool) -> anyhow::Result<()> {
@@ -102,6 +108,42 @@ struct Harness {
     ha: Arc<FakeHa>,
 }
 
+fn test_layouts() -> Vec<LayoutConfig> {
+    let cell = |widget, x, y, width, height, commands: &[&str]| CellConfig {
+        widget,
+        x,
+        y,
+        width,
+        height,
+        commands: commands.iter().map(|c| c.to_string()).collect(),
+    };
+    vec![
+        LayoutConfig {
+            id: "main".into(),
+            rows: 6,
+            columns: 12,
+            gap: 8,
+            background_color: None,
+            background_image: None,
+            cells: vec![
+                cell(Widget::Clock, 0, 0, 4, 2, &[]),
+                cell(Widget::Homelab, 0, 2, 4, 4, &[]),
+                cell(Widget::Todo, 4, 0, 4, 6, &[]),
+                cell(Widget::Toggles, 8, 0, 4, 3, &[KITCHEN]),
+            ],
+        },
+        LayoutConfig {
+            id: "clock-only".into(),
+            rows: 1,
+            columns: 1,
+            gap: 0,
+            background_color: None,
+            background_image: None,
+            cells: vec![cell(Widget::Clock, 0, 0, 1, 1, &[])],
+        },
+    ]
+}
+
 async fn harness() -> Harness {
     let config = Config {
         listen: "unused".into(),
@@ -115,7 +157,7 @@ async fn harness() -> Harness {
         ha_url: None,
         ha_token_env: None,
         assets: Vec::new(),
-        board: None,
+        layouts: test_layouts(),
         metrics: vec![
             MetricSpec {
                 id: "cpu".into(),
@@ -142,12 +184,12 @@ async fn harness() -> Harness {
         panels: vec![
             PanelConfig {
                 id: "hub-main".into(),
-                allowed_commands: PANEL_ALLOWED.iter().map(|s| s.to_string()).collect(),
+                layout: "main".into(),
             },
-            // Empty allowlist: the checklist and toggle commands are rejected, so the view is invalid.
+            // A layout with no todo or toggle widgets: it has no command access.
             PanelConfig {
                 id: "locked".into(),
-                allowed_commands: vec![],
+                layout: "clock-only".into(),
             },
         ],
     };
@@ -158,6 +200,7 @@ async fn harness() -> Harness {
         calls: AtomicUsize::new(0),
     });
     let todo = Arc::new(FakeTodo {
+        fail: Mutex::new(false),
         items: Mutex::new(vec![
             TodoItem {
                 id: "todo-0".into(),
@@ -376,10 +419,19 @@ async fn failed_metric_query_serves_last_good_value_marked_stale() {
 }
 
 #[tokio::test]
-async fn invalid_view_without_previous_render_is_unavailable() {
+async fn render_failure_without_previous_render_is_unavailable() {
     let h = harness().await;
-    let resp = get_view(&h.app, "locked", None).await;
+    *h.todo.fail.lock().unwrap() = true;
+    let resp = get_view(&h.app, "hub-main", None).await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn layout_without_todo_does_not_need_the_todo_file() {
+    let h = harness().await;
+    *h.todo.fail.lock().unwrap() = true;
+    let resp = get_view(&h.app, "locked", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -452,4 +504,17 @@ async fn clock_change_changes_the_etag() {
     let next = get_view(&h.app, "hub-main", Some(&etag)).await;
     assert_eq!(next.status(), StatusCode::OK, "a new second is a new view");
     assert!(body_text(next).await.contains("\"text\":\"14:05:34\""));
+}
+
+#[tokio::test]
+async fn each_panel_gets_its_own_layout() {
+    let h = harness().await;
+    let main = body_text(get_view(&h.app, "hub-main", None).await).await;
+    let locked = body_text(get_view(&h.app, "locked", None).await).await;
+    assert!(main.contains("\"checklist\"") && main.contains("\"rooms\""));
+    assert!(!locked.contains("\"checklist\"") && !locked.contains("\"rooms\""));
+    assert!(
+        locked.contains("\"clock\""),
+        "clock-only layout still shows the clock"
+    );
 }

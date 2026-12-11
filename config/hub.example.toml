@@ -1,46 +1,87 @@
-# Example hub config. Panels never send queries or entity IDs; everything they
-# can show or change is defined here.
+# Example hub configuration. Copy it, then fill in the commented values.
 
+# Address the HTTP server binds to. Use a trusted LAN address; there is no auth yet.
 listen = "127.0.0.1:8080"
-prometheus_url = "http://prometheus.internal:9090"
+prometheus_url = "http://127.0.0.1:9090"
 todo_path = "/data/todo.txt"
+refresh_secs = 15
 
-# Home Assistant. The token is read from this environment variable, never from this file.
-ha_url = "ws://homeassistant.internal:8123/api/websocket"
-ha_token_env = "HA_TOKEN"
+# Home Assistant. Remove both lines to run without it.
+# ha_url = "ws://homeassistant.internal:8123/api/websocket"
+# ha_token_env = "HA_TOKEN"
 
+[clock]
+timezone = "America/Los_Angeles"
+
+# Metrics for the `homelab` widget. Each is one fixed PromQL query.
 [[metrics]]
 id = "cpu"
 label = "CPU"
 unit = "%"
-promql = '100 - (avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)'
-warn_at = 80.0
-crit_at = 95.0
+promql = '100 - avg(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100'
+warn_at = 80
+crit_at = 95
 
 [[metrics]]
 id = "mem"
 label = "Memory"
 unit = "%"
 promql = '100 * (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)'
-warn_at = 85.0
-crit_at = 95.0
+warn_at = 85
+crit_at = 95
 
+# Toggles for the `toggles` widget. Panels act on them only through command_id.
 [[toggles]]
 command_id = "ha.kitchen_light.toggle"
-label = "Kitchen ceiling"
+label = "Kitchen"
 entity_id = "light.kitchen_ceiling"
 
-[[panels]]
-id = "hub-main"
-allowed_commands = ["todo.check", "ha.kitchen_light.toggle"]
-
-# Static files served to panels at /v1/assets/{id}, for example board backgrounds.
+# Static files served at /v1/assets/{id}, for example background images.
 # [[assets]]
 # id = "wall"
-# path = "/data/assets/wall.jpg"
-# content_type = "image/jpeg"
+# path = "/data/assets/wall.png"
+# content_type = "image/png"
 
-# Hub board background. Leave both out for a transparent board.
-# [board]
-# background_color = "#101418"
+# A layout is a board. Cells place widgets: clock, homelab, todo, toggles.
+# Each widget appears at most once per layout. Positions are in board cells.
+[[layouts]]
+id = "main"
+rows = 6
+columns = 12
+gap = 8
+background_color = "#101418"
 # background_image = "wall"   # must match an [[assets]] id
+
+[[layouts.cells]]
+widget = "clock"
+x = 0
+y = 0
+width = 4
+height = 2
+
+[[layouts.cells]]
+widget = "homelab"
+x = 0
+y = 2
+width = 4
+height = 4
+
+[[layouts.cells]]
+widget = "todo"
+x = 4
+y = 0
+width = 4
+height = 6
+
+[[layouts.cells]]
+widget = "toggles"
+x = 8
+y = 0
+width = 4
+height = 3
+commands = ["ha.kitchen_light.toggle"]
+
+# A panel shows one layout. Its command access is exactly what its layout's widgets use.
+[[panels]]
+id = "hub-main"
+layout = "main"

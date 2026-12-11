@@ -95,7 +95,11 @@ async fn post_command(
     let Some(panel) = state.config.panel(panel_id) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if !panel.allowed_commands.iter().any(|c| c == &cmd.command_id) {
+    let allowed = state
+        .config
+        .layout(&panel.layout)
+        .is_some_and(|l| l.commands().iter().any(|c| c == &cmd.command_id));
+    if !allowed {
         return StatusCode::FORBIDDEN.into_response();
     }
 

@@ -11,7 +11,7 @@ use futures_util::future::join_all;
 use sha2::{Digest, Sha256};
 
 use crate::assets::AssetStore;
-use crate::config::{ClockConfig, Config, PanelConfig};
+use crate::config::{ClockConfig, Config, PanelConfig, Widget};
 use crate::ha::HomeAssistant;
 use crate::layout;
 use crate::prometheus::MetricSource;
@@ -171,9 +171,18 @@ impl AppState {
     /// - If the todo source fails, the error is returned and the route answers 503.
     /// - If the new view fails validation, the last good render is served instead.
     pub async fn render(&self, panel: &PanelConfig) -> anyhow::Result<Rendered> {
+        let layout = self
+            .config
+            .layout(&panel.layout)
+            .ok_or_else(|| anyhow!("panel {} has no layout {}", panel.id, panel.layout))?;
         let stats = self.metric_stats();
 
-        let todos = self.todo.list().await?;
+        // Only read the todo file when the layout shows it.
+        let todos = if layout.cells.iter().any(|c| c.widget == Widget::Todo) {
+            self.todo.list().await?
+        } else {
+            Vec::new()
+        };
         let toggles: Vec<Known> = self
             .config
             .toggles
@@ -181,10 +190,11 @@ impl AppState {
             .map(|t| layout::toggle(t, self.ha.entity_state(&t.entity_id).as_deref()))
             .collect();
         let clock = self.config.clock.as_ref().map(|c| self.clock_card(c));
-        let background = self.config.board.as_ref().and_then(|b| b.background());
-        let root = layout::build_root(clock, stats, &todos, toggles, background);
+        let root = layout::build_layout(layout, clock, stats, &todos, toggles);
 
-        let allowed: Vec<&str> = panel.allowed_commands.iter().map(String::as_str).collect();
+        // The panel may send exactly the commands its layout's widgets use.
+        let commands = layout.commands();
+        let allowed: Vec<&str> = commands.iter().map(String::as_str).collect();
         let draft = View {
             schema: SCHEMA_VERSION.into(),
             panel: panel.id.clone(),
